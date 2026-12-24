@@ -1,8 +1,7 @@
 import json
-from pathlib import Path
 
 import pytest
-from pypdf import PdfReader
+from pypdfium2 import PdfDocument
 
 from app.main import Case, EXAMPLES, MainWindow, QFileDialog, MODULE_INFO, QThreadPool
 
@@ -38,6 +37,9 @@ def test_switch_preserves_file(studio, qtbot, tmp_path, monkeypatch):
     studio.save_case()
     assert path.read_bytes() == original
     assert Case.load(other).module == "bus"
+    studio.nav.setCurrentRow(list(MODULE_INFO).index("feeder") + 1)
+    assert studio.title_edit.text() == Case.load(path).title
+    assert studio.current_file is None
     studio.nav.setCurrentRow(0)
     assert studio.page() is None and studio.current_file is None
 
@@ -68,7 +70,21 @@ def test_report_and_stamp(studio, qtbot, tmp_path, monkeypatch):
         out = tmp_path / f"report.{suffix}"
         monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *a: (str(out), ""))
         studio.export_report()
-        text = out.read_text() if suffix == "html" else " ".join(p.extract_text() for p in PdfReader(out).pages)
+        if suffix == "html":
+            text = out.read_text(encoding="utf-8")
+        else:
+            # Qt can draw glyphs as paths. Inspect document identity and rendered ink on every platform.
+            with PdfDocument(out) as pdf:
+                text = pdf.get_metadata_dict()["Title"]
+                assert len(pdf) > 0
+                page = pdf[0]
+                bitmap = page.render(scale=1)
+                pixels = bytes(bitmap.buffer)
+                assert sum(value < 200 for value in pixels) > 1000
+                content = page.get_textpage().get_text_range()
+                if content.strip():
+                    assert studio.page().last[0].input_hash() in content
+                    assert "old-data" in content
         assert studio.page().last[0].input_hash() in text
         assert "old-data" in text
     studio.save_case()

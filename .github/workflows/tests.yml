@@ -58,6 +58,11 @@ jobs:
         if: github.event_name == 'pull_request'
         run: python tools/review.py HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
         shell: bash
+      - name: Install offscreen Qt libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libdbus-1-3 fonts-dejavu-core
       - name: Install desktop test dependencies
         run: python -m pip install -r app/test-requirements.txt
       - name: Desktop, calculation and boundary evidence

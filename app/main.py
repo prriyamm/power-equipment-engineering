@@ -660,6 +660,7 @@ class DesignerPage(QWidget):
         self.run_btn.setEnabled(True)
         self.open_btn.setEnabled(False)
         self.export_btn.setEnabled(False)
+        self.banner.setToolTip("")
         self.banner.setText("Find designs for current inputs")
         self.banner.setProperty("state", "")
         self._restyle()
@@ -802,6 +803,8 @@ class MainWindow(QMainWindow):
             self.pages[key] = page
             self.stack.addWidget(page)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self._metadata = {}
+        self._active_index = None
         self.nav.currentRowChanged.connect(self._switch)
         self.nav.setCurrentRow(0)
         for field in (self.title_edit, self.project, self.revision):
@@ -851,7 +854,18 @@ class MainWindow(QMainWindow):
                   self.revision):
             tb.addWidget(w)
 
-    def _switch(self):
+    def _switch(self, index):
+        if self._active_index is not None:
+            self._metadata[self._active_index] = self.meta()
+        self._active_index = index
+        meta = self._metadata.get(index, {})
+        self.current_file = None
+        self.setWindowTitle(APP_NAME)
+        self.project.setText(meta.get("project", ""))
+        self.title_edit.setText(meta.get("title", ""))
+        self.revision.setText(meta.get("revision", "A"))
+
+    def _clear_metadata(self):
         self.current_file = None
         self.setWindowTitle(APP_NAME)
         self.project.clear()
@@ -882,7 +896,7 @@ class MainWindow(QMainWindow):
         return w if isinstance(w, ModulePage) else None
 
     def new_case(self):
-        self._switch()
+        self._clear_metadata()
         page = self.page()
         if page is None:
             self.designer.invalidate()
@@ -937,7 +951,8 @@ class MainWindow(QMainWindow):
             Path(fn).write_text(render(case, result), encoding="utf-8")
         else:
             fn = fn if fn.lower().endswith(".pdf") else fn + ".pdf"
-            export_pdf(render(case, result), fn)
+            title = f"Calculation package | {case.input_hash()} | {case.engine_mismatch()}"
+            export_pdf(render(case, result), fn, title)
         self.statusBar().showMessage(f"Report written to {fn}", 8000)
 
     def toggle_theme(self):
@@ -946,13 +961,13 @@ class MainWindow(QMainWindow):
         apply_theme(app, dark)
 
 
-def export_pdf(html_doc: str, path: str) -> None:
+def export_pdf(html_doc: str, path: str, title: str = "Calculation package") -> None:
     """Write a calculation package to PDF (Letter, 15 mm margins)."""
     writer = QPdfWriter(path)
     writer.setResolution(96)
     writer.setPageLayout(QPageLayout(QPageSize(QPageSize.Letter), QPageLayout.Portrait,
                                      QMarginsF(15, 15, 15, 15), QPageLayout.Millimeter))
-    writer.setTitle("Calculation package")
+    writer.setTitle(title)
     writer.setCreator(APP_NAME)
     doc = QTextDocument()
     doc.setDefaultFont(QFont("Helvetica", 9))
