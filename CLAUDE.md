@@ -1,3 +1,5 @@
+@AGENTS.md
+
 # Power Equipment Engineering
 
 Open-source engineering platform and research for manufacturers of **transformers, switchgear and cable bus**, including complete transformer + switchgear + cable bus packages, for the US and Canadian markets.

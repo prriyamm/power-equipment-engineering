@@ -20,6 +20,7 @@ def main() -> int:
         "--paths", str(ROOT / "calculations"),
         "--add-data", f"{ROOT / 'calculations' / 'pecalc' / 'data'}:pecalc/data",
         "--add-data", f"{ROOT / 'examples'}:examples",
+        "--add-data", f"{ROOT / 'validation' / 'examples.json'}:validation",
         "--add-data", f"{icon}:app/assets",
         "--distpath", str(ROOT / "dist"), "--workpath", str(ROOT / "build"), "--specpath", str(ROOT / "build"),
         # Only the Qt pieces the app uses; keeps the bundle small.

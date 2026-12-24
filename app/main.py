@@ -17,22 +17,15 @@ sys.path.insert(0, str(ROOT / "calculations"))
 
 def selftest() -> int:
     """Run every bundled example through the engine and report renderer (checks builds; needs no display)."""
-    from pecalc import __version__ as version
-    from pecalc.cases import Case
-    from pecalc.report import render
-    examples = ROOT / "examples"
-    ok = True
-    for f in sorted(examples.glob("*.json")):
-        try:
-            case = Case.load(f)
-            result = case.run()
-            render(case, result)
-            print(f"ok    {f.name}: {'PASS' if getattr(result, 'passed', True) else 'FAIL'}")
-        except Exception as e:  # report and continue
-            ok = False
-            print(f"ERROR {f.name}: {e}")
-    print(f"pecalc {version}, examples from {examples}")
-    return 0 if ok else 1
+    from pecalc.regression import examples
+    try:
+        rows = list(examples(ROOT))
+    except Exception as exc:
+        print(f"ERROR {exc}")
+        return 1
+    for name, detail, ok in rows:
+        print(f"{'ok' if ok else 'ERROR'} {name}: {detail}")
+    return int(any(not row[2] for row in rows))
 
 
 if __name__ == "__main__" and "--selftest" in sys.argv:
@@ -90,7 +83,9 @@ GROUPS = {
                    "ampacity_method", "max_per_phase"]),
         ("Layout & enclosure", ["tier_options", "enclosure_widths_in", "enclosure_heights_in", "edge_clearance_mm",
                                 "vertical_clearance_mm", "max_loading_pct"]),
-        ("Short circuit & blocks", ["fault_ka", "x_over_r", "support_span_m", "block_material",
+        ("Compare designs · one currency", ["pareto", "conductor_per_litre", "enclosure_per_m2",
+                                           "assembly_per_m", "energy_per_kwh", "equivalent_hours"]),
+        ("Short circuit & blocks", ["fault_ka", "fault_clearing_s", "x_over_r", "support_span_m", "block_material",
                                     "block_thickness_mm", "block_rated_load_n"]),
     ],
     "feeder": [
@@ -147,7 +142,13 @@ CHOICES = {
 UNITS = (("_mm2", "mm²"), ("_a_mm2", "A/mm²"), ("_mm", "mm"), ("_m", "m"), ("_ka", "kA"), ("_a", "A"),
          ("_v", "V"), ("_c", "°C"), ("_pct", "%"), ("_hz", "Hz"), ("_mpa", "MPa"), ("_n", "N"), ("_s", "s"),
          ("_t", "T"), ("_mva", "MVA"))
-LABELS = {"kva": ("Rating", "kVA"), "bil_kv": ("HV winding BIL (DOE, MV dry)", "kV"),
+LABELS = {"pareto": ("Show Pareto trade-offs", ""),
+          "conductor_per_litre": ("Conductor", "cost/L"),
+          "enclosure_per_m2": ("Enclosure", "cost/m²"),
+          "assembly_per_m": ("Assembly", "cost/m"),
+          "energy_per_kwh": ("Energy", "cost/kWh"),
+          "equivalent_hours": ("Equivalent full-loss hours", "h/year"),
+          "kva": ("Rating", "kVA"), "bil_kv": ("HV winding BIL (DOE, MV dry)", "kV"),
           "doe_date": ("DOE manufacture date (YYYY-MM-DD, blank = today)", ""),
           "doe_submersible": ("DOE submersible (liquid)", ""), "x_over_r": ("X/R ratio", ""), "source_x_over_r": ("Source X/R ratio", ""), "k_et": ("Et constant K", ""),
           "hv_v": ("HV line voltage", "V"), "lv_v": ("LV line voltage", "V"), "power_factor": ("Power factor", ""),
@@ -231,6 +232,15 @@ class InputForm(QScrollArea):
             form.addRow(f"{text}{f' ({unit})' if unit else ''}", w)
         return box
 
+    def watch(self, callback):
+        for widget in self.widgets.values():
+            if isinstance(widget, QCheckBox):
+                widget.toggled.connect(callback)
+            elif isinstance(widget, QComboBox):
+                widget.currentTextChanged.connect(callback)
+            else:
+                widget.textChanged.connect(callback)
+
     def set_values(self, values: dict) -> None:
         defaults = {n: (f.default if f.default is not dataclasses.MISSING else None) for n, f in self.fields.items()}
         defaults.update(values)
@@ -247,8 +257,8 @@ class InputForm(QScrollArea):
                 w.setCurrentIndex(i)
             else:
                 if isinstance(v, (tuple, list)):
-                    v = ", ".join(f"{x:g}" if isinstance(x, float) else str(x) for x in v)
-                w.setText("" if v is None else (f"{v:g}" if isinstance(v, float) else str(v)))
+                    v = ", ".join(str(x) for x in v)
+                w.setText("" if v is None else str(v))
 
     def values(self) -> dict:
         out = {}
@@ -409,8 +419,8 @@ class CrossSection(QWidget):
 # --- background worker --------------------------------------------------------
 
 class _Signals(QObject):
-    done = Signal(object, object)
-    failed = Signal(str)
+    done = Signal(object, object, object)
+    failed = Signal(object, str)
 
 
 class Job(QRunnable):
@@ -423,10 +433,10 @@ class Job(QRunnable):
     def run(self):
         try:
             result = self.fn(self.case)
-            self.signals.done.emit(self.case, result)
+            self.signals.done.emit(self, self.case, result)
         except Exception as e:  # report every engine error to the user
             msg = str(e) if isinstance(e, ValueError) else f"{e}\n\n{traceback.format_exc()}"
-            self.signals.failed.emit(msg)
+            self.signals.failed.emit(self, msg)
 
 
 # --- module page ---------------------------------------------------------------
@@ -487,32 +497,54 @@ class ModulePage(QWidget):
         lay.addWidget(split)
         self.last: tuple[Case, object] | None = None
 
+        self.engine = {}
+        self.job = None
+        self.form.watch(self.invalidate)
+        if module == "transformer":
+            self.tune.toggled.connect(self.invalidate)
+
+    def invalidate(self):
+        self.job = None
+        self.last = None
+        self.run_btn.setEnabled(True)
+        self.banner.setText("Run to check current inputs")
+        self.banner.setProperty("state", "")
+        self._restyle()
+        self.report.clear()
+        self.drawing.clear()
+
     def case(self, meta: dict) -> Case:
         opts = {"tune_impedance": self.tune.isChecked()} if self.module == "transformer" else {}
-        return Case(module=self.module, inputs=self.form.values(), options=opts, **meta)
+        return Case(module=self.module, inputs=self.form.values(), options=opts, engine=self.engine.copy(), **meta)
 
     def load_case(self, case: Case) -> None:
+        self.invalidate()
+        self.engine = case.engine.copy()
         self.form.set_values(case.inputs)
         if self.module == "transformer":
             self.tune.setChecked(bool(case.options.get("tune_impedance")))
 
     def run(self):
+        self.invalidate()
         try:
             case = self.case(self.window().meta())
             case.input_object()
         except ValueError as e:
-            self._fail(str(e))
+            self._fail(None, str(e))
             return
         self.run_btn.setEnabled(False)
         self.banner.setText("Calculating…")
         self.banner.setProperty("state", "busy")
         self._restyle()
-        job = Job(case)
+        self.job = job = Job(case)
         job.signals.done.connect(self._done)
         job.signals.failed.connect(self._fail)
         QThreadPool.globalInstance().start(job)
 
-    def _done(self, case: Case, result):
+    def _done(self, job, case: Case, result):
+        if self.job is not job:
+            return
+        self.job = None
         self.run_btn.setEnabled(True)
         self.last = (case, result)
         passed = bool(getattr(result, "passed", True)) and not (case.module == "feeder" and not result.recommended)
@@ -527,7 +559,10 @@ class ModulePage(QWidget):
             self.drawing.show_bus(case.input_object(), result)
         self.status.emit(f"{MODULE_INFO[case.module][0]}: {'PASS' if passed else 'FAIL'}")
 
-    def _fail(self, msg: str):
+    def _fail(self, job, msg: str):
+        if self.job is not job:
+            return
+        self.job = None
         self.run_btn.setEnabled(True)
         self.banner.setText("Input or calculation error - see details")
         self.banner.setProperty("state", "fail")
@@ -543,7 +578,7 @@ class ModulePage(QWidget):
 # --- cable bus designer page --------------------------------------------------------
 
 OPTION_COLUMNS = ["#", "Result", "Conductors per phase", "Tiers", "Phase pattern", "Enclosure (in)", "Loading %",
-                  "VD %", "Losses kW", "Cu mm²/phase", "Block MPa", "Notes"]
+                  "VD %", "Losses kW", "Cu mm²/phase", "Block MPa", "kWh/year", "Build cost", "25-year cost", "Notes"]
 
 
 class DesignerPage(QWidget):
@@ -607,41 +642,78 @@ class DesignerPage(QWidget):
         split.setSizes([480, 900])
         QHBoxLayout(self).addWidget(split)
         self.result = None
+        self.job = None
+        self.form.watch(self.invalidate)
+        self.export_btn = QPushButton("Export comparison (JSON)")
+        self.export_btn.setEnabled(False)
+        self.export_btn.clicked.connect(self.export_comparison)
+        fl.addWidget(self.export_btn)
+
+    def export_comparison(self):
+        if self.result:
+            path, _ = QFileDialog.getSaveFileName(self, "Export comparison", "designs.json", "JSON (*.json)")
+            if path:
+                Path(path).write_text(self.result.to_json(), encoding="utf-8")
+
+    def invalidate(self):
+        self.job = self.result = self._selected = None
+        self.run_btn.setEnabled(True)
+        self.open_btn.setEnabled(False)
+        self.export_btn.setEnabled(False)
+        self.banner.setText("Find designs for current inputs")
+        self.banner.setProperty("state", "")
+        self._restyle()
+        self.table.setRowCount(0)
+        self.svg.load(QByteArray())
+        self.detail.clear()
 
     def run(self):
+        self.invalidate()
         try:
             req = DesignRequest(**self.form.values())
         except (ValueError, TypeError) as e:
-            self._fail(str(e))
+            self._fail(None, str(e))
             return
         self.run_btn.setEnabled(False)
         self.banner.setText("Generating and checking designs…")
         self.banner.setProperty("state", "busy")
         self._restyle()
-        job = Job(req, design_options)
+        self.job = job = Job(req, design_options)
         job.signals.done.connect(self._done)
         job.signals.failed.connect(self._fail)
         QThreadPool.globalInstance().start(job)
 
-    def _done(self, req, result):
+    def _done(self, job, req, result):
+        if self.job is not job:
+            return
+        self.job = None
         self.run_btn.setEnabled(True)
         self.result = result
+        self.export_btn.setEnabled(True)
+        self.banner.setToolTip("\n".join(result.notes))
         n_pass = sum(o.passed for o in result.options)
         self.banner.setText(f"{n_pass} passing design(s) shown of {result.considered} checked  ·  "
                             f"{req.voltage_v:g} V, {req.current_a:g} A, {req.code}")
         self.banner.setProperty("state", "pass" if n_pass else "fail")
         self._restyle()
+        incomplete = req.fault_ka and not req.fault_clearing_s
+        if incomplete:
+            self.banner.setText("Incomplete · enter fault clearing time to check withstand")
+            self.banner.setProperty("state", "busy")
+            self._restyle()
         self.table.setRowCount(0)
         for o in result.options:
             row = self.table.rowCount()
             self.table.insertRow(row)
-            cells = [o.rank, "PASS" if o.passed else "FAIL", f"{o.per_phase} x {o.size}", o.tiers, o.pattern,
+            cells = [o.rank, ("INCOMPLETE" if incomplete else "PASS") if o.passed else "FAIL", f"{o.per_phase} x {o.size}", o.tiers, o.pattern,
                      o.enclosure_in, o.max_loading_pct, o.vd_pct, o.loss_kw, o.copper_mm2_per_phase,
                      "" if o.block_stress_mpa is None else f"{o.block_stress_mpa} / {o.block_allowable_mpa}",
+                     o.annual_kwh, o.build_cost if o.build_cost is not None else "—",
+                     o.cost_25y if o.cost_25y is not None else "—",
                      ", ".join(o.tags) or "; ".join(o.failed_checks)]
             for col, v in enumerate(cells):
                 item = QTableWidgetItem(str(v))
-                if col == 1:
+                if col == 1 and not incomplete:
                     item.setForeground(QColor("#1a7f37" if o.passed else "#c62828"))
                 self.table.setItem(row, col, item)
         if result.options:
@@ -661,13 +733,19 @@ class DesignerPage(QWidget):
                             f"{o.inside_w_mm:.0f} x {o.inside_h_mm:.0f} mm · worst cable {o.max_loading_pct} % · "
                             f"enclosure loss {o.enclosure_loss_kw} kW"
                             + (f" · block {o.block_load_n} N" if o.block_load_n else ""))
+        self.detail.setText(self.detail.text() + f"<br>Budget quantities · {o.bom['cable_m']} m cable · "
+                            f"{o.bom['conductor_l']} L conductor · {o.bom['enclosure_m2']} m² enclosure"
+                            "<br>Screening only · see banner tooltip for assumptions and unchecked limits.")
         self.open_btn.setEnabled(True)
         self._selected = o
 
     def _open(self):
         self.open_in_check.emit(dict(self._selected.case_inputs))
 
-    def _fail(self, msg):
+    def _fail(self, job, msg):
+        if self.job is not job:
+            return
+        self.job = None
         self.run_btn.setEnabled(True)
         self.banner.setText(msg.splitlines()[0][:160])
         self.banner.setProperty("state", "fail")
@@ -724,7 +802,11 @@ class MainWindow(QMainWindow):
             self.pages[key] = page
             self.stack.addWidget(page)
         self.nav.currentRowChanged.connect(self.stack.setCurrentIndex)
+        self.nav.currentRowChanged.connect(self._switch)
         self.nav.setCurrentRow(0)
+        for field in (self.title_edit, self.project, self.revision):
+            for page in self.pages.values():
+                field.textChanged.connect(page.invalidate)
 
         central = QWidget()
         lay = QHBoxLayout(central)
@@ -769,6 +851,13 @@ class MainWindow(QMainWindow):
                   self.revision):
             tb.addWidget(w)
 
+    def _switch(self):
+        self.current_file = None
+        self.setWindowTitle(APP_NAME)
+        self.project.clear()
+        self.title_edit.clear()
+        self.revision.setText("A")
+
     def meta(self) -> dict:
         return {"project": self.project.text(), "title": self.title_edit.text(), "revision": self.revision.text()}
 
@@ -790,10 +879,16 @@ class MainWindow(QMainWindow):
 
     def page(self):
         w = self.stack.currentWidget()
-        return w if isinstance(w, ModulePage) else self.pages["cablebus"]
+        return w if isinstance(w, ModulePage) else None
 
     def new_case(self):
-        self.page().form.set_values({})
+        self._switch()
+        page = self.page()
+        if page is None:
+            self.designer.invalidate()
+            self.designer.form.set_values({})
+            return
+        page.load_case(Case(module=page.module, inputs={}, options={"tune_impedance": True}))
         self.current_file = None
         self.setWindowTitle(APP_NAME)
 
@@ -811,6 +906,9 @@ class MainWindow(QMainWindow):
             self.examples.setCurrentIndex(0)
 
     def save_case(self):
+        if self.page() is None:
+            self.statusBar().showMessage("Open a selected design in Cable Bus check before saving.")
+            return
         try:
             case = self.page().case(self.meta())
         except ValueError as e:
@@ -825,7 +923,7 @@ class MainWindow(QMainWindow):
             self.statusBar().showMessage(f"Saved {fn}", 6000)
 
     def export_report(self):
-        last = self.page().last
+        last = self.page().last if self.page() else None
         if not last:
             QMessageBox.information(self, "Nothing to export", "Run the calculation first.")
             return

@@ -1,0 +1,24 @@
+{
+  "cablebus-15kv-2000a.json": {
+    "module": "cablebus", "passed": false,
+    "failures": ["Conductor short-circuit withstand (NOT CHECKED: fault_clearing_s missing)"],
+    "metrics": {"vd_pct": [0.066, 0.001]},
+    "source": "49206f4 regression, missing clearing time", "review": "pending"
+  },
+  "feeder-480v-400a.json": {
+    "module": "feeder", "passed": true, "failures": [],
+    "metrics": {"recommended.sets": [3, 0], "recommended.vd_v": [2.43, 0.01]},
+    "source": "49206f4 regression, raceway example", "review": "pending"
+  },
+  "switchgear-bus-3000a.json": {
+    "module": "bus", "passed": true, "failures": [],
+    "metrics": {"rise_c": [51.8, 0.1]},
+    "source": "49206f4 regression, edge-to-edge bars", "review": "pending"
+  },
+  "transformer-1500kva.json": {
+    "module": "transformer", "passed": false,
+    "failures": ["DOE 10 CFR 431.196 minimum efficiency"],
+    "metrics": {"performance.regulation_pct": [3.33, 0.01]},
+    "source": "49206f4 regression, tuned impedance", "review": "pending"
+  }
+}

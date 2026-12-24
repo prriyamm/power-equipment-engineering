@@ -1,0 +1,8 @@
+# Verification
+Install app/test-requirements.txt in an isolated Python environment. From the root run `python tools/verify.py --all`. Without flags the command runs engine tests and bundled examples. Use --desktop for Qt, examples, the matrix and boundary tests. On Linux the desktop checks run offscreen. Failures can leave screenshots in build/. Never use real customer cases in CI.
+
+The self-test requires one entry in validation/examples.json for each example. It compares module, outcome, exact failure names and numeric metrics. Each numeric pair is expected value and absolute tolerance in the named unit. Allow one displayed increment for rounded regression metrics and zero for exact counts. Baselines reproduce commit 49206f4. They do not establish engineering accuracy.
+
+The 100 synthetic scenarios check internal consistency. See build/validation.md and build/validation.json. Feeder drop percent uses displayed volts and nominal voltage (0.007 percentage points). Pinned support reaction uses half the distributed load (0.08 N). Transformer efficiency uses rated real output and total losses (0.0006 percentage points). Cable loss scales a 100 m run to shorter lengths (0.1 W). Tolerances cover rounding of both operands and result. These identities cannot detect a common error in both values.
+
+For independent review add a public or sanitized input JSON, expected checks and metrics. Document the method, source edition and clause, derivation, unit-specific tolerance rationale, reviewer and date in the expectation. Leave review pending until a qualified person signs off. Compare changed results to the independent calculation and retain the evidence in the PR. Never regenerate expectations automatically.

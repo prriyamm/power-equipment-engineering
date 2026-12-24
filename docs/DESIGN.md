@@ -1,0 +1,5 @@
+# Desktop behavior
+Associate each file with its own active case. Clear the save destination on module switches. Invalidate results when inputs, metadata or calculation options change. Discard late jobs. Preserve the loaded engine stamp for comparison. Use labels and units alongside colors. Keep estimate inputs, exclusions and unchecked conditions accessible. Test PDF and HTML content and verify that drawings belong to the selected option.
+
+## Compare cable bus designs
+In Designer select Show Pareto trade-offs. Enter fault clearing time when specifying a fault. Enter all four rates in one currency, or leave all four blank for a physical comparison. Enter equivalent full-loss hours per year. Click Find designs. Select rows to inspect cross sections and quantities. Use Export comparison for the complete JSON request, results and assumptions. Open a selected design in Cable Bus check to create a calculation case. Price assumptions remain in the comparison file. Keep commercial inputs private.

@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   test:
     strategy:
@@ -14,6 +17,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
@@ -28,6 +33,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
@@ -41,10 +48,29 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
-      - name: Install app requirements
-        run: python -m pip install -r app/requirements.txt
-      - name: Run the desktop app's self-test from source
-        run: python app/main.py --selftest
+      - name: Identify engineering and software review scope
+        if: github.event_name == 'pull_request'
+        run: python tools/review.py HEAD^1 | tee -a "$GITHUB_STEP_SUMMARY"
+        shell: bash
+      - name: Install desktop test dependencies
+        run: python -m pip install -r app/test-requirements.txt
+      - name: Desktop, calculation and boundary evidence
+        run: python tools/verify.py --desktop
+      - name: Publish summary
+        if: always()
+        run: |
+          if test -f build/validation.md; then cat build/validation.md >> "$GITHUB_STEP_SUMMARY"; fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: studio-evidence
+          path: |
+            build/validation.*
+            build/*.png
+          retention-days: 14
