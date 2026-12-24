@@ -1,0 +1,2 @@
+# Product
+Power Equipment Studio supports US and Canadian equipment manufacturers evaluating cable bus, feeders, switchgear and transformers. An engineer should be able to reproduce a recommendation, see which constraints governed it, inspect the assumptions and share a reviewable calculation package. A passing result covers the implemented checks only. Release decisions belong to qualified reviewers.

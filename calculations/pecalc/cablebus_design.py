@@ -19,7 +19,7 @@ import math
 from dataclasses import asdict, dataclass, field, replace
 
 from . import conductors as cond
-from . import validate
+from . import tradeoffs, validate
 from .cablebus import (CableBusInput, analyse, construction, default_terminal_temp_c, figure3_patterns,
                        pattern_positions, per_cable_ampacity, require_ambient_below, resolve_method,
                        termination_ampacity)
@@ -82,6 +82,12 @@ class DesignRequest:
     max_vd_pct: float = 3.0
     top_n: int = 8
     allow_placeholder_data: bool = False
+    pareto: bool = False
+    conductor_per_litre: float | None = None
+    enclosure_per_m2: float | None = None
+    assembly_per_m: float | None = None
+    energy_per_kwh: float | None = None
+    equivalent_hours: float = 8760.0
 
 
 @dataclass
@@ -107,6 +113,10 @@ class DesignOption:
     block_allowable_mpa: float | None = None
     tags: list[str] = field(default_factory=list)
     case_inputs: dict = field(default_factory=dict)
+    bom: dict = field(default_factory=dict)
+    annual_kwh: float = 0.0
+    build_cost: float | None = None
+    cost_25y: float | None = None
 
     @property
     def label(self) -> str:
@@ -192,6 +202,7 @@ def _validate_request(req: DesignRequest) -> None:
 
 def design_options(req: DesignRequest) -> DesignResult:
     _validate_request(req)
+    tradeoffs.validate_prices(req)
     sizes = [cond.normalize_size(s) for s in (req.sizes or ("500", "600", "750", "1000"))]
     notes: list[str] = []
     if 600 < req.voltage_v <= 2000 and not req.insulation_mm:
@@ -238,7 +249,9 @@ def design_options(req: DesignRequest) -> DesignResult:
                     round(fit[1] * INCH, 1), round(od, 1), r.max_loading_pct, r.vd_pct,
                     round((r.conductor_loss_w + r.shield_loss_w + r.enclosure_loss_w) / 1000, 2),
                     round(r.enclosure_loss_w / 1000, 2), round(cond.area_mm2(size) * n, 0), not failed, failed,
-                    case_inputs={k: v for k, v in asdict(inp).items()}))
+                    case_inputs=asdict(replace(inp, fault_ka=req.fault_ka))))
+                tradeoffs.estimate(req, candidates[-1], cond.area_mm2(size),
+                                   r.conductor_loss_w + r.shield_loss_w + r.enclosure_loss_w)
 
     block_mat = BLOCK_MATERIALS.get(req.block_material)
     block_allow = block_mat["tensile"] / req.block_safety_factor if block_mat else None
@@ -263,12 +276,11 @@ def design_options(req: DesignRequest) -> DesignResult:
             if req.block_rated_load_n and load > req.block_rated_load_n:
                 c.passed = False
                 c.failed_checks.append(f"Block load {load:.0f} N > rated {req.block_rated_load_n:.0f} N")
-            if req.fault_clearing_s:
-                # Conductor withstand at this fault level (the first analysis ran without fault_ka).
-                for chk in r.checks:
-                    if not chk["passed"] and chk["name"] not in c.failed_checks:
-                        c.passed = False
-                        c.failed_checks.append(chk["name"])
+            # Conductor withstand at this fault level (the first analysis ran without fault_ka).
+            for chk in r.checks:
+                if not chk["passed"] and chk["name"] not in c.failed_checks:
+                    c.passed = False
+                    c.failed_checks.append(chk["name"])
         return c.passed
 
     # Rank and tag only options that pass every check including the support blocks; the block check runs
@@ -278,24 +290,32 @@ def design_options(req: DesignRequest) -> DesignResult:
 
     prelim = [c for c in candidates if c.passed]
     cost_key = lambda c: (c.copper_mm2_per_phase, c.inside_w_mm * c.inside_h_mm, c.max_loading_pct)
-    passing = []
-    for c in sorted(prelim, key=cost_key):
-        if len(passing) >= req.top_n:
-            break
-        if block_ok(c):
-            passing.append(c)
-    if prelim:
-        least_cu = best(prelim, lambda c: (c.copper_mm2_per_phase, c.inside_w_mm * c.inside_h_mm))
-        smallest = best(prelim, lambda c: (c.inside_w_mm * c.inside_h_mm, c.copper_mm2_per_phase))
-        margin = best(prelim, lambda c: (c.max_loading_pct, c.copper_mm2_per_phase))
-        for c, tag in ((least_cu, "least copper"), (smallest, "smallest enclosure"), (margin, "most margin")):
-            if c is None:
-                continue
-            c.tags.append(tag)
-            if c not in passing:
+    if req.pareto:
+        passing = tradeoffs.frontier([c for c in prelim if block_ok(c)])
+        notes.append("Pareto comparison covers generated candidates only. Margin uses worst cable loading.")
+    else:
+        passing = []
+        for c in sorted(prelim, key=cost_key):
+            if len(passing) >= req.top_n:
+                break
+            if block_ok(c):
                 passing.append(c)
+        if prelim:
+            least_cu = best(prelim, lambda c: (c.copper_mm2_per_phase, c.inside_w_mm * c.inside_h_mm))
+            smallest = best(prelim, lambda c: (c.inside_w_mm * c.inside_h_mm, c.copper_mm2_per_phase))
+            margin = best(prelim, lambda c: (c.max_loading_pct, c.copper_mm2_per_phase))
+            for c, tag in ((least_cu, "least copper"), (smallest, "smallest enclosure"), (margin, "most margin")):
+                if c is None:
+                    continue
+                c.tags.append(tag)
+                if c not in passing:
+                    passing.append(c)
     failing = sorted((c for c in candidates if not c.passed), key=lambda c: c.max_loading_pct)
     ranked = passing + (failing[: max(0, req.top_n - len(passing))] if len(passing) < 3 else [])
+    if req.pareto:
+        ranked = passing or failing[:req.top_n]
+    notes.append("Budget estimate only. Three phase cables, rectangular inside perimeter and assembly. "
+                 "25 years at constant energy price, no discount, escalation, accessories or waste.")
     for i, c in enumerate(ranked, 1):
         c.rank = i
 
@@ -306,7 +326,7 @@ def design_options(req: DesignRequest) -> DesignResult:
                      f"{req.block_safety_factor:g} [screening; material values UNVERIFIED]. A tested block "
                      "rating (CSA C22.2 No. 273 / IEEE C37.23 short-circuit test) governs.")
         if not req.fault_clearing_s:
-            notes.append("Conductor short-circuit withstand not applied to the options: give fault_clearing_s "
+            notes.append("Conductor short-circuit withstand incomplete: give fault_clearing_s "
                          "(cable bus analysis reports it as a failed check until then).")
     notes.append("Enclosure sizes are a configurable catalogue (inside width x height, inches); clearances "
                  f"{req.edge_clearance_mm:g} mm to the side rails and {req.vertical_clearance_mm:g} mm to the covers "

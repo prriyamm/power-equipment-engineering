@@ -222,6 +222,9 @@ def cablebus_design(a: argparse.Namespace) -> int:
                         jacket_mm=a.jacket_mm, fault_ka=a.fault_ka, fault_clearing_s=a.fault_time,
                         shield_voltage_limit_v=a.shield_voltage_limit, x_over_r=a.xr, support_span_m=a.support_span,
                         block_material=a.block, block_rated_load_n=a.block_rating, max_loading_pct=a.max_loading,
+                        pareto=a.pareto, conductor_per_litre=a.conductor_per_litre, enclosure_per_m2=a.enclosure_per_m2,
+                        assembly_per_m=a.assembly_per_m, energy_per_kwh=a.energy_per_kwh,
+                        equivalent_hours=a.equivalent_hours,
                         allow_placeholder_data=a.allow_placeholder_data)
     r = design_options(req)
     if a.json:
@@ -233,6 +236,8 @@ def cablebus_design(a: argparse.Namespace) -> int:
         blk = "" if o.block_stress_mpa is None else f"{o.block_stress_mpa}/{o.block_allowable_mpa}"
         print(f"{o.rank:>2}  {'PASS' if o.passed else 'FAIL':6} {o.label:58} {o.pattern:22} {o.max_loading_pct:6.1f} "
               f"{o.vd_pct:5.2f} {o.loss_kw:6.1f} {blk:>11}  {', '.join(o.tags) or '; '.join(o.failed_checks)}")
+        if o.build_cost is not None:
+            print(f"    Build {o.build_cost:,.2f} | {o.annual_kwh:,.2f} kWh/year | 25 years {o.cost_25y:,.2f}")
     if a.choose:
         o = next((x for x in r.options if x.rank == a.choose), None)
         if o is None:
@@ -402,6 +407,10 @@ def main(argv: list[str] | None = None) -> int:
     t.set_defaults(func=transformer, ambient=0)
 
     d = sub.add_parser("cablebus-design", help="recommend cable bus designs (sizes, tiers, layout, enclosure)")
+    d.add_argument("--pareto", action="store_true", help="compare non-dominated designs")
+    for flag in ("conductor-per-litre", "enclosure-per-m2", "assembly-per-m", "energy-per-kwh"):
+        d.add_argument("--" + flag, type=float, help="budget rate in one common currency")
+    d.add_argument("--equivalent-hours", type=float, default=8760, help="equivalent full-loss hours per year")
     common(d)
     d.add_argument("--current", type=float, required=True)
     d.add_argument("--sizes", help="comma-separated sizes to try, e.g. 500,750,1000")

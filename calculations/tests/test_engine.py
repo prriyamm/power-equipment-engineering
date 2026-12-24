@@ -584,7 +584,7 @@ class CableBusDesigner(unittest.TestCase):
         with self.assertRaises(ValueError):
             design_options(DesignRequest(voltage_v=15000, current_a=2000))
         r = design_options(DesignRequest(voltage_v=15000, current_a=2000, insulation="EPR", insulation_mm=7.2,
-                                         shield_mm=0.13, jacket_mm=2.0, fault_ka=40))
+                                         shield_mm=0.13, jacket_mm=2.0, fault_ka=40, fault_clearing_s=0.1))
         self.assertTrue(any(o.passed for o in r.options))
         self.assertTrue(all(o.block_stress_mpa is not None for o in r.options))
 

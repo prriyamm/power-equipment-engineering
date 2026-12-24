@@ -329,8 +329,7 @@ def design(inp: TransformerInput) -> TransformerResult:
     validate.x_over_r("source_x_over_r", inp.source_x_over_r)
     if inp.source_mva is not None and inp.source_mva <= 0:
         raise ValueError(f"source_mva must be greater than 0 MVA (or None for an infinite bus), got {inp.source_mva!r}")
-    if inp.kva <= 0:
-        raise ValueError(f"kva must be greater than 0, got {inp.kva!r}")
+    validate.positive("kva", inp.kva, "kVA")
     f, s = inp.frequency_hz, inp.kva * 1000
     kv_hv = inp.hv_v / 1000
     vph_lv, vph_hv = _phase(inp.lv_v, inp.lv_connection), _phase(inp.hv_v, inp.hv_connection)

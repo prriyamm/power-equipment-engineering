@@ -41,3 +41,7 @@ This software is an engineering aid, not a substitute for a qualified engineer. 
 ## Contributing
 
 Issues and pull requests are welcome, especially verified code-table data, worked examples from standards, and manufacturer test data for validation. Keep each PR focused, include tests with a named reference, and run the test suite first.
+
+## Developing and validating Studio
+
+Start with [AGENTS.md](AGENTS.md), [validation](docs/VALIDATION.md) and [desktop design comparison](docs/DESIGN.md). Install `app/test-requirements.txt` in a virtual environment and run `python tools/verify.py --all`. The [budget model](docs/decisions/001-design-comparison.md) is for screening. Review [engineering principles](docs/ENGINEERING_PRINCIPLES.md) before changing calculations.

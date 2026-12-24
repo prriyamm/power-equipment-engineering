@@ -1,0 +1,39 @@
+name: Studio maintenance
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 9 * * *'
+
+permissions:
+  contents: read
+  pull-requests: read
+  checks: read
+
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.13'
+      - name: Nightly input checks
+        run: python tools/maintenance.py boundaries --seed "$GITHUB_RUN_ID"
+      - name: Review table status on Monday, profile on Wednesday and review PRs on Friday
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          day=$(date -u +%u)
+          if [[ "$day" == 1 || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python tools/maintenance.py audit >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$day" == 3 || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            python tools/maintenance.py profile | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [[ "$day" == 5 || "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            gh pr list --state open --json number,updatedAt,mergeable,reviewDecision --limit 100 | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY"
+            git grep -nE 'TODO|FIXME' -- app calculations docs | sed 's/^/    /' >> "$GITHUB_STEP_SUMMARY" || true
+          fi
